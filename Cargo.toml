@@ -1,0 +1,24 @@
+[package]
+name = "mcpui"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anomaly-rune-ui = { git = "https://github.com/anomalyco/anomaly-rune-ui", rev = "146952b7b769ecbe5b02cbd39653bc295e255dc6" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "5de132dcdcbfde5220b676dc88312c1f6c92bc75" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "5de132dcdcbfde5220b676dc88312c1f6c92bc75", default-features = false, features = ["extra-widgets", "code-editor", "syntax"] }
+rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "5de132dcdcbfde5220b676dc88312c1f6c92bc75" }
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+strip = true
+
+[lints.rust]
+unsafe_code = "forbid"

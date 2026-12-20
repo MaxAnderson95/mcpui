@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "lab": { "command": "node", "args": ["examples/lab.mjs"] }
+  }
+}

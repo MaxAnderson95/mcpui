@@ -1,0 +1,56 @@
+name: Desktop builds
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: aarch64-apple-darwin
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Linux windowing libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libvulkan1 libxkbcommon-dev libwayland-dev
+      - run: rustup toolchain install 1.99.1 --profile minimal --component rustfmt,clippy
+      - run: cargo +1.99.1 fmt --check
+      - run: cargo +1.99.1 clippy --locked --all-targets -- -D warnings
+      - run: cargo +1.99.1 test --locked
+      - run: cargo +1.99.1 build --locked --release --target ${{ matrix.target }}
+      - name: Package macOS
+        if: runner.os == 'macOS'
+        run: |
+          sh scripts/bundle-mac.sh target/${{ matrix.target }}/release/mcpui
+          ditto -c -k --keepParent target/mcpui.app target/mcpui.zip
+      - name: Package Linux
+        if: runner.os == 'Linux'
+        run: tar -czf target/mcpui.tar.gz -C target/${{ matrix.target }}/release mcpui
+      - name: Package Windows
+        if: runner.os == 'Windows'
+        run: Compress-Archive target/${{ matrix.target }}/release/mcpui.exe target/mcpui.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mcpui-${{ matrix.target }}
+          path: |
+            target/mcpui.zip
+            target/mcpui.tar.gz
+          if-no-files-found: error
