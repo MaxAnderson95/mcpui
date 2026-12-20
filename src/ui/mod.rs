@@ -1,8 +1,10 @@
+mod json;
 mod onboarding;
 mod work;
 
 use crate::{request::*, state::*};
 use anomaly_rune_ui::*;
+pub use json::JsonEditor;
 use rune::{Cx, El, Icon, TextEdit, Tx, col, el, icon, row, text};
 use rune_kit::{IconButton, TextInput};
 use rune_theme_opencode::icons as ic;
@@ -296,6 +298,7 @@ fn sidebar(s: &State, p: Paint) -> El {
 fn panel_header(s: &State, p: Paint, show: bool) -> El {
     let mut bar = row()
         .key("titlebar")
+        .instant_changes()
         .h(TOP)
         .px(14.)
         .gap(8.)
@@ -323,27 +326,47 @@ fn panel_header(s: &State, p: Paint, show: bool) -> El {
             ));
         }
     }
+    // Progress uses the flexible space before the fixed toolbar. A running
+    // request must never move a target or put Stop under the last click.
+    let mut progress = row()
+        .key("progress")
+        .grow(1.)
+        .min_w(0.)
+        .center_y()
+        .justify_end()
+        .gap(8.);
+    if s.show_progress() {
+        progress = progress
+            .child(
+                text(s.busy_label())
+                    .font(p.description())
+                    .color(p.muted())
+                    .shrink()
+                    .truncate(),
+            )
+            .child(button(p, "Stop", State::stop));
+    }
     if s.screen == Screen::Work {
         let info = s.current().unwrap_or(&serde_json::Value::Null);
         bar = bar
             .child(icon(&ic::MCP, 16.).color(p.muted()))
-            .child(title(p, &s.session).max_w(180.))
+            .child(title(p, &s.session).max_w(180.).shrink())
             .child(icon(&ic::CHEVRON_RIGHT, 13.).color(p.faint()))
             .child(title(p, s.group.title()))
-            .child(spacer())
+            .child(progress)
             .child(status(p, info))
-            .child(tool(p, "ping", &ic::WAVEFORM, "Ping server", |s, _| {
-                if !s.busy() {
-                    s.inspect(1);
-                    s.submit();
-                }
-            }))
-            .child(tool(p, "logs", &ic::TERMINAL, "View logs", |s, _| {
-                if !s.busy() {
-                    s.inspect(4);
-                    s.submit();
-                }
-            }));
+            .child(
+                tool(p, "ping", &ic::WAVEFORM, "Ping server", |s, tx| {
+                    run_inspector(s, tx, 1);
+                })
+                .aria_disabled(s.busy()),
+            )
+            .child(
+                tool(p, "logs", &ic::TERMINAL, "View logs", |s, tx| {
+                    run_inspector(s, tx, 4);
+                })
+                .aria_disabled(s.busy()),
+            );
     } else {
         let name = match s.screen {
             Screen::Welcome => "mcpui",
@@ -351,21 +374,30 @@ fn panel_header(s: &State, p: Paint, show: bool) -> El {
             Screen::Connect => "New connection",
             _ => "Manage mcpc",
         };
-        bar = bar.child(title(p, name)).child(spacer());
+        bar = bar.child(title(p, name)).child(progress);
         if !s.session.is_empty() {
             bar = bar.child(small(p, "Back to workbench", |s| s.navigate(Screen::Work)));
         }
     }
-    if s.busy() {
-        bar = bar
-            .child(caption(p, s.busy_label()))
-            .child(button(p, "Stop", State::stop));
-    } else {
-        bar = bar.child(tool(p, "refresh", &ic::REFRESH, "Refresh", |s, _| {
+    bar.child(
+        tool(p, "refresh", &ic::REFRESH, "Refresh", |s, tx| {
+            tx.instant();
             s.refresh()
-        }));
+        })
+        .aria_disabled(s.busy()),
+    )
+}
+
+fn run_inspector(s: &mut State, tx: &mut Tx, index: usize) {
+    if s.busy() {
+        return;
     }
-    bar
+    // Replace the previous request and catalog together, without crossfading text.
+    tx.instant();
+    if s.group != Group::Inspect || s.selected != Some(index) {
+        s.inspect(index);
+    }
+    s.submit();
 }
 
 fn palette(s: &State, p: Paint, layers: &mut Vec<El>) {
@@ -517,6 +549,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         SurfaceLevel::Panel,
         10.,
     ));
+    if s.screen == Screen::Work && !s.palette.is_open() && s.confirm.is_none() {
+        json::completions(s, p, cx, &mut layers);
+    }
     palette(s, p, &mut layers);
     if let Some(confirm) = &s.confirm {
         let dialog = ModalPanel::alert("warning", "Confirm request", ModalWidth::Narrow)

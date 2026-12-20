@@ -101,11 +101,18 @@ enum ResultData {
     Output(Arc<Output>),
 }
 
+enum Progress {
+    Started,
+    Waiting(f64),
+    Visible,
+}
+
 struct Running {
     cancel: Arc<AtomicBool>,
     rx: mpsc::Receiver<ResultData>,
     handle: thread::JoinHandle<()>,
     job: Job,
+    progress: Progress,
     record: Option<Record>,
 }
 
@@ -124,6 +131,7 @@ pub struct State {
     pub selected: Option<usize>,
     pub draft: Draft,
     pub output: Option<Arc<Output>>,
+    pub editor: crate::ui::JsonEditor,
     pub output_tab: usize,
     pub request_tab: usize,
     pub history: VecDeque<Record>,
@@ -171,6 +179,11 @@ impl State {
     }
     pub fn busy(&self) -> bool {
         self.running.is_some()
+    }
+    pub fn show_progress(&self) -> bool {
+        self.running
+            .as_ref()
+            .is_some_and(|r| matches!(r.progress, Progress::Visible))
     }
     pub fn busy_label(&self) -> &'static str {
         match self.running.as_ref().map(|j| &j.job) {
@@ -306,6 +319,7 @@ impl State {
             rx,
             handle,
             job,
+            progress: Progress::Started,
             record,
         });
     }
@@ -322,6 +336,7 @@ impl State {
                     self.toasts.push(Toast::success("Saved to disk"), tx);
                 }
                 Ok(Some(body)) => {
+                    self.editor = Default::default();
                     self.draft.raw = true;
                     self.draft.body = TextEdit::new(body);
                     self.request_tab = 0;
@@ -329,8 +344,8 @@ impl State {
                 }
             }
         }
-        if let Some(result) = self.running.as_ref().map(|job| job.rx.try_recv()) {
-            match result {
+        if let Some(running) = &self.running {
+            match running.rx.try_recv() {
                 Ok(result) => {
                     let job = self.running.take().unwrap();
                     self.finish(job, result, tx);
@@ -352,6 +367,22 @@ impl State {
         if self.follow && !self.busy() && now >= self.next_logs {
             self.submit();
             changed = true;
+        }
+        // Arm the delay after any follow-up job starts. Fast reads should never
+        // flash the progress label, even when logs refresh automatically.
+        if let Some(job) = &mut self.running {
+            match job.progress {
+                Progress::Started => {
+                    let due = now + 0.15;
+                    job.progress = Progress::Waiting(due);
+                    tx.wake_at(due);
+                }
+                Progress::Waiting(due) if now >= due => {
+                    job.progress = Progress::Visible;
+                    changed = true;
+                }
+                _ => (),
+            }
         }
         changed
     }
@@ -548,6 +579,7 @@ impl State {
             self.go(self.group);
             return;
         }
+        self.editor = Default::default();
         self.actions.close();
         self.picker.close();
         self.error = None;
@@ -558,7 +590,18 @@ impl State {
         if self.busy() {
             return;
         }
-        if self.screen == Screen::Work {
+        if self.screen == Screen::Work && self.group == Group::Inspect {
+            // The Server list is static. Refresh may repeat a read, never a
+            // mutation such as cancelling a task or writing a resource file.
+            if matches!(
+                self.draft.command,
+                "" | "ping" | "logs" | "server-discover" | "grep"
+            ) {
+                self.submit();
+            } else {
+                self.inventory();
+            }
+        } else if self.screen == Screen::Work {
             self.catalog.remove(&self.group);
             self.drafts.retain(|(g, _), _| *g != self.group);
             self.selected = None;
@@ -576,6 +619,7 @@ impl State {
         }
     }
     fn clear_selection(&mut self) {
+        self.editor = Default::default();
         self.actions.close();
         self.file_result = None;
         self.selected = None;
@@ -645,6 +689,7 @@ impl State {
             return;
         }
         self.remember();
+        self.editor = Default::default();
         self.actions.close();
         self.file_result = None;
         self.response_page = 0;
@@ -699,6 +744,7 @@ impl State {
                 self.follow = false;
             }
             Ok(mut call) => {
+                self.editor = Default::default();
                 if self.screen == Screen::Work
                     && self
                         .item()
@@ -715,6 +761,98 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn toolbar_targets_stay_put_while_a_request_is_pending() {
+        let mut rt = crate::app()
+            .init(|| {
+                let mut s = State::default();
+                s.offline = true;
+                s.session = "@lab".into();
+                s.sessions
+                    .push(serde_json::json!({"name":"@lab","status":"live"}));
+                s.catalog.insert(
+                    Group::Tools,
+                    vec![
+                        Item::from_list(
+                            Group::Tools,
+                            serde_json::json!({"name":"echo","description":"Previous tool"}),
+                        )
+                        .unwrap(),
+                    ],
+                );
+                s.go(Group::Tools);
+                s
+            })
+            .headless_runtime(crate::MIN, rune::Env::new(true, 1.));
+        rt.frame(0.);
+        let positions =
+            |rt: &rune::Runtime<State>| ["ping", "logs", "refresh"].map(|key| rt.find(key));
+        let idle = positions(&rt);
+        let (x, y) = idle[0].unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1. / 60.);
+        assert_eq!(rt.state.draft.command, "ping");
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| e.exiting && e.text.as_deref() == Some("Previous tool"))
+        );
+
+        // Keep the job pending across frames without launching a real CLI.
+        let (_sender, rx) = mpsc::channel();
+        rt.update(move |s, _| {
+            s.running = Some(Running {
+                cancel: Arc::default(),
+                rx,
+                handle: thread::spawn(|| ()),
+                job: Job::Run,
+                record: None,
+                progress: Progress::Started,
+            });
+        });
+        for frame in 0..20 {
+            rt.frame(1. / 60.);
+            assert_eq!(positions(&rt), idle);
+            if frame < 8 {
+                assert!(rt.find("Stop").is_none());
+            }
+        }
+        let (x, y) = rt.find("Stop").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1. / 60.);
+        assert!(
+            rt.state
+                .running
+                .as_ref()
+                .unwrap()
+                .cancel
+                .load(Ordering::Acquire)
+        );
+        rt.update(|s, _| s.running = None);
+        rt.frame(1. / 60.);
+        assert_eq!(positions(&rt), idle);
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("Stop"))
+        );
+    }
+
+    #[test]
+    fn refresh_keeps_the_current_server_action_and_log_filters() {
+        let mut s = State::default();
+        s.session = "@lab".into();
+        s.inspect(4);
+        s.draft.target = TextEdit::new("37");
+        s.draft.extra = TextEdit::new("15m");
+        s.refresh();
+        assert_eq!(s.draft.command, "logs");
+        assert_eq!(s.draft.target.text, "37");
+        assert_eq!(s.draft.extra.text, "15m");
+    }
 
     #[test]
     #[ignore = "requires mcpc and Node.js; creates an isolated local session"]
@@ -789,6 +927,19 @@ mod tests {
             state.output.as_ref().unwrap().content,
             pretty(&serde_json::json!({"value":0,"unit":"C"}))
         );
+        state.select(1);
+        let metadata = serde_json::json!({"filter":{"names":["a","b"],"active":true},"limit":42});
+        state
+            .draft
+            .fields
+            .iter_mut()
+            .find(|f| f.name == "metadata")
+            .unwrap()
+            .value = TextEdit::new(pretty(&metadata));
+        state.submit();
+        settle(&mut state);
+        let reply: Value = serde_json::from_str(&state.output.as_ref().unwrap().json).unwrap();
+        assert_eq!(reply["structuredContent"]["metadata"], metadata);
         state.select(3);
         state.submit();
         settle(&mut state);
@@ -821,6 +972,13 @@ mod tests {
         state.submit();
         settle(&mut state);
         assert!(state.output.as_ref().unwrap().error.is_none());
+        state.inspect(4);
+        state.draft.target = TextEdit::new("10");
+        state.refresh();
+        settle(&mut state);
+        let logs = state.output.as_ref().unwrap();
+        assert!(logs.error.is_none());
+        assert!(logs.command.ends_with("logs -n 10"));
         state.inspect(3);
         state.draft.global = true;
         state.draft.target = TextEdit::new("temperature");

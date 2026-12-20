@@ -240,6 +240,18 @@ pub fn display(value: &Value) -> String {
 }
 
 impl Field {
+    pub fn is_json(&self) -> bool {
+        matches!(self.kind.as_str(), "object" | "array" | "json")
+    }
+
+    fn editor_text(kind: &str, value: &Value) -> String {
+        if kind == "string" {
+            display(value)
+        } else {
+            pretty(value)
+        }
+    }
+
     fn new(name: &str, spec: &Value, required: bool, prompt: bool) -> Self {
         let choices = spec["enum"].as_array().cloned().unwrap_or_default();
         let kind = if prompt {
@@ -257,21 +269,15 @@ impl Field {
             present: default.is_some(),
             value: TextEdit::new(
                 default
-                    .map(|v| {
-                        if kind == "string" {
-                            display(v)
-                        } else {
-                            v.to_string()
-                        }
-                    })
+                    .map(|v| Self::editor_text(kind, v))
                     .unwrap_or_default(),
             ),
         }
     }
 
-    fn parse(&self) -> Result<Option<Value>, String> {
+    pub fn parse(&self) -> Result<Option<Value>, String> {
         let text = &self.value.text;
-        if text.is_empty() && !self.present {
+        if (text.is_empty() && !self.present) || (self.is_json() && text.trim().is_empty()) {
             return if self.required {
                 Err(format!("Enter a value for {}.", self.name))
             } else {
@@ -428,13 +434,7 @@ impl Draft {
                 f.value = TextEdit::new(
                     value
                         .get(&f.name)
-                        .map(|v| {
-                            if f.kind == "string" {
-                                display(v)
-                            } else {
-                                v.to_string()
-                            }
-                        })
+                        .map(|v| Field::editor_text(&f.kind, v))
                         .unwrap_or_default(),
                 );
             }
@@ -627,6 +627,39 @@ mod tests {
         d.target = TextEdit::new("--help");
         assert!(d.build("@local").is_err());
     }
+    #[test]
+    fn nested_values_stay_typed_and_optional_blank_fields_stay_absent() {
+        let mut d = Draft::new(
+            &Item::from_list(
+                Group::Tools,
+                json!({
+                    "name":"dispatch","inputSchema":{"properties":{
+                        "method":{"type":"string"},
+                        "payload":{"type":"object"},
+                        "options":{"type":"array","default":[{"enabled":true}]}
+                    }}
+                }),
+            )
+            .unwrap(),
+        );
+        d.fields[0].value = TextEdit::new("search");
+        d.fields[1].value = TextEdit::new("{\n  \"filter\": {\"tags\": [1, true, null]}\n}");
+        assert!(d.fields[2].value.text.contains('\n'));
+        d.switch(true).unwrap();
+        d.switch(false).unwrap();
+        assert!(d.fields[1].value.text.contains("\n  \"filter\""));
+        d.fields[2].value = TextEdit::new("  \n");
+        let input = d.build("@demo").unwrap().input.unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&input).unwrap(),
+            json!({"method":"search","payload":{"filter":{"tags":[1,true,null]}}})
+        );
+        d.fields[1].value = TextEdit::new("[]");
+        assert!(d.arguments().is_err());
+        d.fields[1].value = TextEdit::new("{\n  bad\n}");
+        assert!(d.arguments().unwrap_err().contains("line 2"));
+    }
+
     #[test]
     fn completion_preserves_context_order() {
         let mut d = Draft::new(&Item::action(ACTIONS[15]));
