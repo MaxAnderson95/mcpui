@@ -1,6 +1,6 @@
 use crate::{
     bridge::{self, Reply},
-    connect::{Connection, Lab},
+    connect::{Connection, TempConfig},
     request::*,
 };
 use anomaly_rune_ui::{PaletteState, PickerState, SidebarState, Toast, ToastHost};
@@ -134,7 +134,8 @@ pub struct State {
     pub palette: PaletteState,
     pub toasts: ToastHost,
     pub picker: PickerState,
-    pub copy: rune_kit::CopyButtonState,
+    pub actions: anomaly_rune_ui::MenuState,
+    pub response_page: usize,
     pub split: f32,
     pub drag_start: f32,
     pub follow: bool,
@@ -146,6 +147,7 @@ pub struct State {
     wake: Option<Waker>,
     drafts: HashMap<(Group, usize), Draft>,
     next_logs: f64,
+    file_result: Option<mpsc::Receiver<Result<Option<String>, String>>>,
 }
 
 impl Drop for State {
@@ -189,6 +191,50 @@ impl State {
         self.start(Job::Inventory, Call::default());
     }
 
+    pub fn transfer(&mut self, path: std::path::PathBuf, save: Option<String>) {
+        use std::io::{Read, Write};
+        let Some(wake) = self.wake.clone() else {
+            return;
+        };
+        let (tx, rx) = mpsc::channel();
+        self.file_result = Some(rx);
+        std::thread::spawn(move || {
+            let result = (|| -> std::io::Result<Option<String>> {
+                if let Some(content) = save {
+                    let mut options = std::fs::OpenOptions::new();
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::OpenOptionsExt;
+                        options.mode(0o600);
+                    }
+                    let mut file = options.create(true).write(true).truncate(true).open(path)?;
+                    file.write_all(content.as_bytes())?;
+                    file.flush()?;
+                    return Ok(None);
+                }
+                let mut source = String::new();
+                const MAX: u64 = 1024 * 1024;
+                std::fs::File::open(path)?
+                    .take(MAX + 1)
+                    .read_to_string(&mut source)?;
+                if source.len() as u64 > MAX {
+                    return Err(std::io::Error::other(
+                        "Choose an arguments file smaller than 1 MiB.",
+                    ));
+                }
+                let value: Value = serde_json::from_str(&source)?;
+                if !value.is_object() {
+                    return Err(std::io::Error::other("Arguments must be a JSON object."));
+                }
+                Ok(Some(pretty(&value)))
+            })()
+            .map_err(|e| e.to_string());
+            if tx.send(result).is_ok() {
+                wake();
+            }
+        });
+    }
+
     pub fn start(&mut self, job: Job, call: Call) {
         if self.busy() || self.offline {
             return;
@@ -221,12 +267,18 @@ impl State {
         let signal = cancel.clone();
         let (tx, rx) = mpsc::channel();
         let is_run = matches!(job, Job::Run);
-        let lab = matches!(job, Job::Connect) && call.args.is_empty();
+        let connect = matches!(job, Job::Connect);
+        let headers = if connect && self.connection.mode == 0 {
+            self.connection.headers.text.clone()
+        } else {
+            String::new()
+        };
         let handle = thread::spawn(move || {
             let start = Instant::now();
-            let reply = if lab {
-                match Lab::create() {
-                    Ok((_guard, config)) => bridge::run(&config.args, None, &signal),
+            let mut call = call;
+            let reply = if connect {
+                match TempConfig::prepare(&mut call.args, &headers) {
+                    Ok(_guard) => bridge::run(&call.args, None, &signal),
                     Err(e) => Reply {
                         data: Value::Null,
                         error: Some(e.to_string()),
@@ -258,7 +310,25 @@ impl State {
         });
     }
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
-        let mut changed = self.toasts.tick(now, tx) | self.copy.poll(now);
+        let mut changed = self.toasts.tick(now, tx);
+        if let Some(rx) = &self.file_result
+            && let Ok(result) = rx.try_recv()
+        {
+            self.file_result = None;
+            changed = true;
+            match result {
+                Err(e) => self.error = Some(e),
+                Ok(None) => {
+                    self.toasts.push(Toast::success("Saved to disk"), tx);
+                }
+                Ok(Some(body)) => {
+                    self.draft.raw = true;
+                    self.draft.body = TextEdit::new(body);
+                    self.request_tab = 0;
+                    self.error = None;
+                }
+            }
+        }
         if let Some(result) = self.running.as_ref().map(|job| job.rx.try_recv()) {
             match result {
                 Ok(result) => {
@@ -313,6 +383,7 @@ impl State {
                     self.history.pop_back();
                 }
                 self.output = Some(output);
+                self.response_page = 0;
                 if self.group == Group::History {
                     self.filter = TextEdit::default();
                     self.reindex();
@@ -330,6 +401,13 @@ impl State {
                     self.error = Some(error);
                     if matches!(job.job, Job::Connect) && reply.data.is_array() {
                         self.manage_result = pretty(&reply.data);
+                        self.screen = Screen::Manage;
+                        self.toasts.push(
+                            Toast::warning("Some servers failed to connect")
+                                .description("See Last update for details."),
+                            tx,
+                        );
+                        self.inventory();
                     }
                     return;
                 }
@@ -345,17 +423,27 @@ impl State {
                         };
                         self.sessions = sessions.clone();
                         self.profiles = data["profiles"].as_array().cloned().unwrap_or_default();
+                        let before = self.history.len();
+                        self.history.retain(|record| {
+                            self.sessions.iter().any(|v| v["name"] == record.session)
+                        });
+                        if self.group == Group::History && before != self.history.len() {
+                            self.clear_selection();
+                        }
                         if self.current().is_none() {
                             self.reset_session(String::new());
                             if self.screen == Screen::Work {
                                 self.screen = Screen::Welcome;
                             }
-                        } else if self.screen == Screen::Work {
+                        } else if self.screen == Screen::Work && self.item().is_none() {
+                            if self.group == Group::Tools {
+                                self.group = self.landing_group();
+                            }
                             self.go(self.group);
                         }
                     }
                     Job::List(group) => {
-                        let list = if group == Group::Tasks {
+                        let list = if group == Group::Tasks && data.is_object() {
                             data["tasks"].take()
                         } else {
                             data
@@ -433,8 +521,24 @@ impl State {
         }
         if self.session != name {
             self.reset_session(name);
+            self.group = self.landing_group();
         }
         self.go(self.group);
+    }
+
+    fn landing_group(&self) -> Group {
+        let Some(caps) = self.current().and_then(|v| v["capabilities"].as_object()) else {
+            return Group::Tools;
+        };
+        if caps.contains_key("tools") {
+            Group::Tools
+        } else if caps.contains_key("prompts") {
+            Group::Prompts
+        } else if caps.contains_key("resources") {
+            Group::Resources
+        } else {
+            Group::Inspect
+        }
     }
     pub fn navigate(&mut self, screen: Screen) {
         if self.busy() {
@@ -444,6 +548,8 @@ impl State {
             self.go(self.group);
             return;
         }
+        self.actions.close();
+        self.picker.close();
         self.error = None;
         self.follow = false;
         self.screen = screen;
@@ -470,6 +576,8 @@ impl State {
         }
     }
     fn clear_selection(&mut self) {
+        self.actions.close();
+        self.file_result = None;
         self.selected = None;
         self.output = None;
         self.error = None;
@@ -537,6 +645,9 @@ impl State {
             return;
         }
         self.remember();
+        self.actions.close();
+        self.file_result = None;
+        self.response_page = 0;
         self.selected = Some(index);
         self.draft = if self.group == Group::History {
             self.history[index].draft.clone()
@@ -598,5 +709,136 @@ impl State {
                 self.start(job, call);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires mcpc and Node.js; creates an isolated local session"]
+    fn lab_round_trip() {
+        // Isolate mcpc itself, including the detached bridge and its log files.
+        // Changing the parent test process environment would race other tests.
+        if std::env::var_os("MCPUI_TEST_CHILD").is_none() {
+            let home = std::env::temp_dir().join(format!("mcpui-smoke-{}", std::process::id()));
+            std::fs::create_dir(&home).unwrap();
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .env("MCPC_HOME_DIR", &home)
+                .env("MCPUI_TEST_CHILD", "1")
+                .args([
+                    "--ignored",
+                    "--exact",
+                    "state::tests::lab_round_trip",
+                    "--nocapture",
+                ])
+                .status();
+            std::fs::remove_dir_all(home).unwrap();
+            assert!(result.unwrap().success());
+            return;
+        }
+        let home = std::env::var("MCPC_HOME_DIR").unwrap();
+        assert!(
+            std::path::Path::new(&home)
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("mcpui-smoke-")
+        );
+        struct CloseLab;
+        impl Drop for CloseLab {
+            fn drop(&mut self) {
+                bridge::run(
+                    &["close".into(), "@mcpui-lab".into()],
+                    None,
+                    &AtomicBool::new(false),
+                );
+            }
+        }
+        let (tx, rx) = mpsc::channel();
+        let mut state = State::default();
+        state.setup(Arc::new(move || {
+            let _ = tx.send(());
+        }));
+        let settle = |s: &mut State| {
+            while s.busy() || s.file_result.is_some() {
+                rx.recv_timeout(Duration::from_secs(20)).unwrap();
+                s.poll(0., &mut Tx::default());
+                assert!(s.error.is_none(), "{:?}", s.error);
+            }
+        };
+        settle(&mut state);
+        assert!(state.sessions.is_empty());
+        let _guard = CloseLab;
+        state.start(Job::Connect, Call::default());
+        settle(&mut state);
+        assert_eq!(state.session, "@mcpui-lab");
+        assert_eq!(state.filtered.len(), 4);
+        state.submit();
+        settle(&mut state);
+        assert!(state.output.as_ref().unwrap().content.contains("69.8"));
+        let file = std::path::Path::new(&home).join("arguments.json");
+        state.transfer(file.clone(), Some(r#"{"value":32,"unit":"F"}"#.into()));
+        settle(&mut state);
+        state.transfer(file, None);
+        settle(&mut state);
+        state.submit();
+        settle(&mut state);
+        assert_eq!(
+            state.output.as_ref().unwrap().content,
+            pretty(&serde_json::json!({"value":0,"unit":"C"}))
+        );
+        state.select(3);
+        state.submit();
+        settle(&mut state);
+        assert!(state.output.as_ref().unwrap().error.is_some());
+        state.go(Group::Prompts);
+        settle(&mut state);
+        state.draft.fields[0].value = TextEdit::new("Ada");
+        state.submit();
+        settle(&mut state);
+        assert_eq!(state.output.as_ref().unwrap().content, "Hello, Ada!");
+        state.go(Group::Resources);
+        settle(&mut state);
+        state.submit();
+        settle(&mut state);
+        assert!(
+            state
+                .output
+                .as_ref()
+                .unwrap()
+                .content
+                .starts_with("Topic: start")
+        );
+        state.go(Group::History);
+        state.select(1);
+        state.submit();
+        settle(&mut state);
+        assert_eq!(state.item().unwrap().name, "greet");
+        assert_eq!(state.output.as_ref().unwrap().content, "Hello, Ada!");
+        state.inspect(1);
+        state.submit();
+        settle(&mut state);
+        assert!(state.output.as_ref().unwrap().error.is_none());
+        state.inspect(3);
+        state.draft.global = true;
+        state.draft.target = TextEdit::new("temperature");
+        state.submit();
+        settle(&mut state);
+        assert!(
+            state
+                .output
+                .as_ref()
+                .unwrap()
+                .json
+                .contains("convert_temperature")
+        );
+        state.inspect(15);
+        state.draft.target = TextEdit::new("greet");
+        state.draft.body = TextEdit::new(r#"{"name":"A"}"#);
+        state.submit();
+        settle(&mut state);
+        assert!(state.output.as_ref().unwrap().json.contains("Ada"));
     }
 }

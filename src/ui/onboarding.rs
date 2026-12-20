@@ -203,7 +203,7 @@ fn connection(s: &State, p: Paint) -> El {
         let config = !login && c.mode == 1;
         body = body.child(field(
             p,
-            "server",
+            if config { "config-path" } else { "server" },
             if config {
                 "Config file or entry"
             } else {
@@ -327,7 +327,7 @@ fn connection(s: &State, p: Paint) -> El {
                     .child(title(p,"HTTP headers"))
                     .child(TextArea::new(&c.headers).label("HTTP headers").width(None).rows(3).placeholder("Name: value").return_inserts_newline(true)
                         .on_edit(|s:&mut State|&mut s.connection.headers).build(p.k).key("headers"))
-                    .child(caption(p,"One header per line. Values appear in mcpc’s process arguments. Use config environment references for secrets."));
+                    .child(caption(p,"One header per line. mcpui passes these to mcpc in a temporary config file. Use a trusted config for environment references."));
             }
             body = body
                 .child(field(

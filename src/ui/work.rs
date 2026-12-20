@@ -259,7 +259,7 @@ fn request(s: &State, item: &Item, p: Paint, h: f32, w: f32, layers: &mut Vec<El
     if !compact {
         header = header.child(surface::mini_caps(p, "shortcut", &[MOD, "↵"], 18.));
     }
-    header = header.child(
+    header = header.child(actions(s, p, layers)).child(
         Button::new(send)
             .icon(&ic::ARROW_RIGHT)
             .key("send")
@@ -372,9 +372,12 @@ fn inputs(s: &State, p: Paint, mut body: El, layers: &mut Vec<El>) -> El {
         _ => None,
     };
     if let Some((name, hint)) = extra {
-        body = body.child(field(p, "extra", name, hint, &d.extra, |s| {
-            &mut s.draft.extra
-        }));
+        let key = if matches!(d.command, "resources-read" | "resources-subscribe") {
+            "output-path"
+        } else {
+            "extra"
+        };
+        body = body.child(field(p, key, name, hint, &d.extra, |s| &mut s.draft.extra));
     }
     match d.command {
         "logging-set-level" => {
@@ -678,7 +681,8 @@ fn response(s: &State, p: Paint, h: f32) -> El {
             .gap(4.)
             .center_y()
             .child(segment(p, "Response view", &names, index, |s, i| {
-                s.output_tab = i
+                s.output_tab = i;
+                s.response_page = 0;
             }))
             .child(spacer())
             .child(tool(
@@ -692,11 +696,30 @@ fn response(s: &State, p: Paint, h: f32) -> El {
                 },
                 |s, _| s.wrap = !s.wrap,
             ))
-            .child(
-                CopyButton::new("copy-response", value, &s.copy, |s: &mut State| &mut s.copy)
-                    .compact()
-                    .build(p),
-            ),
+            .child(tool(
+                p,
+                "copy-response",
+                &ic::COPY,
+                "Copy entire tab",
+                move |s, tx| {
+                    if let Some(out) = &s.output {
+                        let source = match name {
+                            "Content" => &out.content,
+                            "Command" => &out.command,
+                            "Diagnostics" => &out.diagnostic,
+                            _ => &out.json,
+                        };
+                        tx.copy_then(source.clone(), |s: &mut State, result, tx| {
+                            let toast = if result.is_ok() {
+                                Toast::success("Copied to clipboard")
+                            } else {
+                                Toast::danger("Could not write to clipboard")
+                            };
+                            s.toasts.push(toast, tx);
+                        });
+                    }
+                },
+            )),
     );
     if let Some(e) = &out.error {
         view = view.child(
@@ -709,19 +732,185 @@ fn response(s: &State, p: Paint, h: f32) -> El {
                 .h(22.),
         );
     }
-    let mut end = value.len().min(256 * 1024);
-    while !value.is_char_boundary(end) {
-        end -= 1;
+    // Keep Rune's layout and highlighter bounded even for base64 resource payloads.
+    const PAGE: usize = 64 * 1024;
+    let pages = value.len().div_ceil(PAGE).max(1);
+    let page = s.response_page.min(pages - 1);
+    let first = value.floor_char_boundary(page * PAGE);
+    let end = value.floor_char_boundary(((page + 1) * PAGE).min(value.len()));
+    if pages > 1 {
+        view = view.child(
+            row()
+                .key("pages")
+                .gap(8.)
+                .center_y()
+                .child(small(p, "Previous", |s| {
+                    s.response_page = s.response_page.saturating_sub(1)
+                }))
+                .child(caption(p, format!("Page {} of {pages}", page + 1)))
+                .child(small(p, "Next", move |s| {
+                    s.response_page = (page + 1).min(pages - 1)
+                })),
+        );
     }
-    if end < value.len() {
-        view = view.child(caption(
+    let remaining =
+        h - 100. - if out.error.is_some() { 22. } else { 0. } - if pages > 1 { 26. } else { 0. };
+    view.child(
+        code(
             p,
-            "Preview limited to 256 KiB. Copy includes the whole response.",
-        ));
+            &format!("{name}-{page}"),
+            &value[first..end],
+            remaining,
+            s.wrap,
+            json,
+        )
+        .mt(6.),
+    )
+}
+
+fn actions(s: &State, p: Paint, layers: &mut Vec<El>) -> El {
+    let mut entries = vec![
+        MenuItem::new("copy", "Copy command")
+            .icon(&ic::TERMINAL)
+            .into(),
+    ];
+    if s.draft.has_body() {
+        entries.push(
+            MenuItem::new("load", "Load arguments…")
+                .icon(&ic::FOLDER)
+                .into(),
+        );
+        entries.push(
+            MenuItem::new("args", "Save arguments…")
+                .icon(&ic::DOWNLOAD)
+                .into(),
+        );
     }
-    let remaining = h
-        - 100.
-        - if out.error.is_some() { 22. } else { 0. }
-        - if end < value.len() { 20. } else { 0. };
-    view.child(code(p, name, &value[..end], remaining, s.wrap, json).mt(6.))
+    if s.item().is_some_and(|i| !i.schema.is_null()) {
+        entries.push(
+            MenuItem::new("schema", "Save schema…")
+                .icon(&ic::CODE)
+                .into(),
+        );
+    }
+    if s.output.is_some() {
+        entries.push(
+            MenuItem::new("response", "Save response…")
+                .icon(&ic::DOWNLOAD)
+                .into(),
+        );
+    }
+    let related: &[usize] = match s.group {
+        Group::Tools => &[6],
+        Group::Prompts => &[15],
+        Group::Resources => &[8, 9, 10],
+        Group::Templates => &[16],
+        Group::Tasks => &[13, 14],
+        _ => &[],
+    };
+    if !related.is_empty() {
+        entries.push(MenuEntry::Separator);
+        for &i in related {
+            entries.push(
+                MenuItem::new(i.to_string(), ACTIONS[i].title)
+                    .danger(ACTIONS[i].command == "tasks-cancel")
+                    .into(),
+            );
+        }
+    }
+    let menu = ActionMenu::new("request-actions", &entries, &s.actions, |s: &mut State| {
+        &mut s.actions
+    })
+    .label("Request actions")
+    .placement(rune::Side::Bottom, rune::Align::End)
+    .min_width(208.)
+    .on_choose(choose_action);
+    let trigger = menu.trigger(
+        IconButton::new(&ic::OUTLINE_DOTS)
+            .variant(rune_kit::IconButtonVariant::Ghost)
+            .label("Request actions")
+            .help("Request actions")
+            .side(28.)
+            .build(p.k)
+            .key("more"),
+    );
+    menu.mount(p, "more", layers);
+    trigger
+}
+
+fn choose_action(s: &mut State, id: &str, tx: &mut Tx) {
+    let Some(item) = s.item() else {
+        return;
+    };
+    let data = match id {
+        "copy" => {
+            match s.draft.build(&s.session) {
+                Ok(call) => {
+                    tx.copy(call.command_line());
+                    s.toasts.push(Toast::success("Command copied"), tx);
+                }
+                Err(e) => s.error = Some(e),
+            }
+            return;
+        }
+        "load" => {
+            tx.open_file(
+                rune::FileDialogOptions::new().filter("JSON", &["json"]),
+                |s: &mut State, result, _| match result {
+                    Ok(Some(path)) => s.transfer(path, None),
+                    Err(e) => s.error = Some(e.to_string()),
+                    _ => (),
+                },
+            );
+            return;
+        }
+        "args" => match s.draft.arguments() {
+            Ok(v) => pretty(&v),
+            Err(e) => {
+                s.error = Some(e);
+                return;
+            }
+        },
+        "schema" => pretty(&item.schema),
+        "response" => {
+            if let Some(result) = &s.output {
+                result.json.clone()
+            } else {
+                return;
+            }
+        }
+        _ => {
+            if let Ok(i) = id.parse::<usize>()
+                && !s.busy()
+            {
+                let target = if s.group == Group::Templates {
+                    item.target.clone()
+                } else {
+                    s.draft.target.text.clone()
+                };
+                let arg = s.draft.fields.first().map(|f| f.name.clone());
+                s.inspect(i);
+                s.draft = Draft::new(&Item::action(ACTIONS[i]));
+                s.draft.target = TextEdit::new(target);
+                if s.draft.command == "completion-complete"
+                    && let Some(name) = arg
+                {
+                    s.draft.body = TextEdit::new(pretty(&serde_json::json!({(name):""})));
+                }
+                s.output = None;
+            }
+            return;
+        }
+    };
+    let opts = rune::FileDialogOptions {
+        title: "Save JSON".into(),
+        file_name: Some(format!("{id}.json")),
+        ..Default::default()
+    }
+    .filter("JSON", &["json"]);
+    tx.save_file(opts, move |s: &mut State, result, _| match result {
+        Ok(Some(path)) => s.transfer(path, Some(data)),
+        Err(e) => s.error = Some(e.to_string()),
+        _ => (),
+    });
 }

@@ -65,17 +65,39 @@ fn field(
     label: &str,
     hint: &str,
     value: &TextEdit,
-    access: impl Fn(&mut State) -> &mut TextEdit + 'static,
+    access: impl Fn(&mut State) -> &mut TextEdit + Copy + 'static,
 ) -> El {
-    let input = TextInput::new(value)
+    let mut input = TextInput::new(value)
         .large()
         .label(label.to_owned())
         .placeholder(hint.to_owned())
         .width(None)
         .on_edit(access)
-        .on_change(|s: &mut State, _| s.error = None)
-        .build(p.k)
-        .key("value");
+        .on_change(|s: &mut State, _| s.error = None);
+    if matches!(key, "config-path" | "schema-path" | "output-path") {
+        let save = key == "output-path";
+        input = input.trailing(tool(
+            p,
+            "browse",
+            &ic::FOLDER,
+            "Choose file",
+            move |_, tx| {
+                let opts = rune::FileDialogOptions::new();
+                let picked =
+                    move |s: &mut State, answer: rune::FileDialogResult, _: &mut Tx| match answer {
+                        Ok(Some(path)) => *access(s) = TextEdit::new(path.to_string_lossy()),
+                        Err(e) => s.error = Some(e.to_string()),
+                        _ => (),
+                    };
+                if save {
+                    tx.save_file(opts, picked);
+                } else {
+                    tx.open_file(opts, picked);
+                }
+            },
+        ));
+    }
+    let input = input.build(p.k).key("value");
     col()
         .w_full()
         .key(key.to_owned())
@@ -429,9 +451,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let (w, h) = cx.window_size();
     let mut layers = Vec::new();
     let show = s.sidebar.open && (s.screen != Screen::Welcome || !s.sessions.is_empty());
+    let sidebar_width = s.sidebar.width.min(w - 620.);
     let mut root = row().w_full().h_full().fill(p.k.c.bg_deep).pr(7.).py(7.);
     if show {
-        root = root.child(sidebar(s, p)).child(
+        root = root.child(sidebar(s, p).w(sidebar_width - 7.)).child(
             el().w(7.)
                 .h_full()
                 .cursor(rune::Cursor::ResizeColumn)
@@ -481,7 +504,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         work::view(
             s,
             p,
-            w - if show { s.sidebar.width + 7. } else { 14. },
+            w - if show { sidebar_width + 7. } else { 14. },
             h - 14. - TOP,
             &mut layers,
         )

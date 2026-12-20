@@ -116,14 +116,6 @@ impl Connection {
                 );
             }
             flag(&mut args, "--protocol-version", &self.version.text);
-            if self.mode == 0 {
-                for header in self.headers.text.lines().filter(|s| !s.trim().is_empty()) {
-                    if !header.contains(':') {
-                        return Err("Use Name: value for each header.".into());
-                    }
-                    flag(&mut args, "--header", header);
-                }
-            }
         }
         if login || !self.anonymous && !discover {
             flag(&mut args, "--profile", &self.profile.text);
@@ -137,36 +129,113 @@ impl Connection {
     }
 }
 
-// Embed the lab in the config so a packaged build never executes a script
-// from an arbitrary working directory. mcpc owns the resulting stdio session.
-pub struct Lab(PathBuf);
-impl Lab {
-    pub fn create() -> std::io::Result<(Self, Call)> {
+// mcpc accepts a named config entry as an alternative to putting header
+// values on the command line. Keep it only until mcpc has secured the session.
+pub struct TempConfig(PathBuf);
+impl TempConfig {
+    pub fn prepare(args: &mut Vec<String>, headers: &str) -> std::io::Result<Option<Self>> {
+        let (entry, server) = if args.is_empty() {
+            args.extend(["connect".into(), String::new(), "@mcpui-lab".into()]);
+            // A packaged build must never execute a script from the working directory.
+            let script = include_str!("../examples/lab.mjs");
+            (
+                "lab",
+                json!({"command":"node","args":["--input-type=module","--eval",script]}),
+            )
+        } else if !headers.trim().is_empty() {
+            if args[1].contains("${") || headers.contains("${") {
+                return Err(std::io::Error::other(
+                    "Use a trusted config file for environment references.",
+                ));
+            }
+            let mut fields = serde_json::Map::new();
+            for header in headers.lines().filter(|s| !s.trim().is_empty()) {
+                let (name, value) = header
+                    .split_once(':')
+                    .ok_or_else(|| std::io::Error::other("Use Name: value for each header."))?;
+                let name = name.trim();
+                if name.is_empty()
+                    || name.contains(char::is_whitespace)
+                    || fields.keys().any(|k| k.eq_ignore_ascii_case(name))
+                {
+                    return Err(std::io::Error::other(
+                        "Enter a unique name without spaces for each header.",
+                    ));
+                }
+                let name = if name.eq_ignore_ascii_case("authorization") {
+                    "Authorization"
+                } else {
+                    name
+                };
+                fields.insert(name.to_owned(), json!(value.trim()));
+            }
+            ("http", json!({"url":args[1],"headers":fields}))
+        } else {
+            return Ok(None);
+        };
         let path = std::env::temp_dir().join(format!(
-            "mcpui-lab-{}-{}.json",
+            "mcpui-{}-{}.json",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_nanos()
         ));
-        let mut file = fs::File::create_new(&path)?;
-        let lab = Lab(path);
-        let script = include_str!("../examples/lab.mjs");
-        let config = json!({"mcpServers":{"lab":{"command":"node","args":["--input-type=module","--eval",script]}}});
+        let mut opts = fs::OpenOptions::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.write(true).create_new(true).open(&path)?;
+        let guard = Self(path);
+        let config = json!({"mcpServers":{(entry):server}});
         file.write_all(config.to_string().as_bytes())?;
-        let server = format!("{}:lab", lab.0.display());
-        Ok((
-            lab,
-            Call {
-                args: vec!["connect".into(), server, "@mcpui-lab".into()],
-                ..Default::default()
-            },
-        ))
+        args[1] = format!("{}:{entry}", guard.0.display());
+        Ok(Some(guard))
     }
 }
-impl Drop for Lab {
+impl Drop for TempConfig {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn headers_stay_out_of_process_arguments() {
+        let c = Connection {
+            server: TextEdit::new("example.com"),
+            headers: TextEdit::new("X-Test: abc:123"),
+            ..Default::default()
+        };
+        let mut call = c.build(false).unwrap();
+        let config = TempConfig::prepare(&mut call.args, &c.headers.text)
+            .unwrap()
+            .unwrap();
+        assert!(!call.command_line().contains("abc:123"));
+        let path = config.0.clone();
+        let data: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(data["mcpServers"]["http"]["headers"]["X-Test"], "abc:123");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o077, 0);
+        }
+        drop(config);
+        assert!(!path.exists());
+    }
+    #[test]
+    fn only_explicit_discovery_runs_without_a_target() {
+        let mut c = Connection::default();
+        assert!(c.build(false).is_err());
+        c.server = TextEdit::new("./mcp.json:local");
+        assert!(c.build(false).is_err());
+        c.mode = 2;
+        let call = c.build(false).unwrap();
+        assert_eq!(call.args, ["connect"]);
+        assert!(call.warning.is_some());
     }
 }

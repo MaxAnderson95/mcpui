@@ -35,6 +35,14 @@ jobs:
       - run: cargo +1.99.1 fmt --check
       - run: cargo +1.99.1 clippy --locked --all-targets -- -D warnings
       - run: cargo +1.99.1 test --locked
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: npm install --prefix target/lab --no-audit --no-fund @apify/mcpc@0.8.0
+      - name: Test the local lab with mcpc
+        env:
+          MCPUI_MCPC: ${{ github.workspace }}/target/lab/node_modules/@apify/mcpc/bin/mcpc
+        run: cargo +1.99.1 test --locked -- --ignored
       - run: cargo +1.99.1 build --locked --release --target ${{ matrix.target }}
       - name: Package macOS
         if: runner.os == 'macOS'

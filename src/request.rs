@@ -565,7 +565,9 @@ pub struct Call {
 impl Call {
     pub fn command_line(&self) -> String {
         let quote = |value: &str| {
-            if !value.is_empty()
+            if cfg!(windows) {
+                format!("'{}'", value.replace('\'', "''"))
+            } else if !value.is_empty()
                 && value
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"-_./:=@".contains(&b))
@@ -617,9 +619,37 @@ mod tests {
         d.task = 2;
         let call = d.build("@local").unwrap();
         assert_eq!(call.args, ["@local", "tools-call", "echo", "--detach"]);
-        assert!(call.command_line().contains("a'\\''b"));
+        assert!(
+            call.command_line()
+                .contains(if cfg!(windows) { "a''b" } else { "a'\\''b" })
+        );
         assert_eq!(call.input.unwrap(), r#"{"id":"a'b"}"#);
         d.target = TextEdit::new("--help");
         assert!(d.build("@local").is_err());
+    }
+    #[test]
+    fn completion_preserves_context_order() {
+        let mut d = Draft::new(&Item::action(ACTIONS[15]));
+        d.target = TextEdit::new("greet");
+        d.body = TextEdit::new(r#"{"region":"us","name":"A"}"#);
+        let call = d.build("@local").unwrap();
+        assert_eq!(
+            call.args,
+            ["@local", "completion-complete", "prompt", "greet"]
+        );
+        assert_eq!(call.input.as_deref(), Some(d.body.text.as_str()));
+    }
+
+    #[test]
+    fn saving_resources_and_cancelling_tasks_require_confirmation() {
+        for command in ["resources-read", "resources-subscribe", "tasks-cancel"] {
+            let d = Draft {
+                command,
+                target: TextEdit::new("resource://notes"),
+                extra: TextEdit::new("notes.txt"),
+                ..Default::default()
+            };
+            assert!(d.build("@local").unwrap().warning.is_some());
+        }
     }
 }
