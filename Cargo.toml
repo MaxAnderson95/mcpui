@@ -1,6 +1,6 @@
 [package]
 name = "mcpui"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 publish = false
 
@@ -10,6 +10,10 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "5de132dcdcbfde5220b67
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "5de132dcdcbfde5220b676dc88312c1f6c92bc75", default-features = false, features = ["extra-widgets", "code-editor", "syntax"] }
 rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "5de132dcdcbfde5220b676dc88312c1f6c92bc75" }
 serde_json = { version = "1", features = ["preserve_order"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSBundle", "NSString"] }
 
 [profile.dev]
 debug = "line-tables-only"
@@ -21,4 +25,4 @@ debug = false
 strip = true
 
 [lints.rust]
-unsafe_code = "forbid"
+unsafe_code = "deny"

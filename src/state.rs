@@ -148,6 +148,8 @@ pub struct State {
     pub drag_start: f32,
     pub follow: bool,
     pub loaded: bool,
+    #[cfg(target_os = "macos")]
+    pub updater: Option<crate::updater::Updater>,
     pub wrap: bool,
     pub expanded: bool,
     pub offline: bool,
@@ -169,6 +171,10 @@ impl Drop for State {
 
 impl State {
     pub fn setup(&mut self, wake: Waker) {
+        #[cfg(target_os = "macos")]
+        if !self.offline {
+            self.updater = crate::updater::Updater::start(wake.clone());
+        }
         self.wake = Some(wake);
         if self.offline {
             return;
@@ -176,6 +182,12 @@ impl State {
         self.wrap = true;
         self.sidebar.set_width(214.);
         self.inventory();
+    }
+    #[cfg(target_os = "macos")]
+    pub fn check_for_updates(&mut self) {
+        if let Some(updater) = &self.updater {
+            updater.check();
+        }
     }
     pub fn busy(&self) -> bool {
         self.running.is_some()
@@ -325,6 +337,10 @@ impl State {
     }
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         let mut changed = self.toasts.tick(now, tx);
+        #[cfg(target_os = "macos")]
+        if self.updater.as_ref().is_some_and(|u| u.take_changed()) {
+            changed = true;
+        }
         if let Some(rx) = &self.file_result
             && let Ok(result) = rx.try_recv()
         {

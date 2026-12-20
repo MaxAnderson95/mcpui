@@ -173,6 +173,22 @@ fn toggle_theme(s: &mut State, dark: bool, tx: &mut Tx) {
 fn toggle_bar(s: &mut State, _: &mut Tx) {
     s.sidebar.toggle();
 }
+#[cfg(target_os = "macos")]
+fn update_reminder(s: &State, p: Paint) -> Option<El> {
+    let version = s.updater.as_ref()?.pending_version()?;
+    Some(
+        Button::new(format!("Update to {version}"))
+            .key("update")
+            .icon(&ic::DOWNLOAD)
+            .size(ButtonSize::Small)
+            .on_press(State::check_for_updates)
+            .build(p),
+    )
+}
+#[cfg(not(target_os = "macos"))]
+fn update_reminder(_: &State, _: Paint) -> Option<El> {
+    None
+}
 fn status(p: Paint, v: &serde_json::Value) -> El {
     let status = string(&v["status"]);
     let tone = match status {
@@ -353,6 +369,7 @@ fn panel_header(s: &State, p: Paint, show: bool) -> El {
             .child(title(p, &s.session).max_w(180.).shrink())
             .child(icon(&ic::CHEVRON_RIGHT, 13.).color(p.faint()))
             .child(title(p, s.group.title()))
+            .children(update_reminder(s, p))
             .child(progress)
             .child(status(p, info))
             .child(
@@ -374,7 +391,10 @@ fn panel_header(s: &State, p: Paint, show: bool) -> El {
             Screen::Connect => "New connection",
             _ => "Manage mcpc",
         };
-        bar = bar.child(title(p, name)).child(progress);
+        bar = bar
+            .child(title(p, name))
+            .children(update_reminder(s, p))
+            .child(progress);
         if !s.session.is_empty() {
             bar = bar.child(small(p, "Back to workbench", |s| s.navigate(Screen::Work)));
         }
@@ -416,6 +436,12 @@ fn palette(s: &State, p: Paint, layers: &mut Vec<El>) {
             .keys(&[MOD, "B"]),
         PaletteItem::new("welcome", "Getting started", "Workspace").icon(&ic::HELP),
     ];
+    #[cfg(target_os = "macos")]
+    if s.updater.is_some() {
+        items.push(
+            PaletteItem::new("updates", "Check for updates", "Workspace").icon(&ic::DOWNLOAD),
+        );
+    }
     for (i, session) in s.sessions.iter().enumerate() {
         items.push(
             PaletteItem::new(format!("s{i}"), string(&session["name"]), "Sessions").icon(&ic::MCP),
@@ -459,6 +485,8 @@ fn palette(s: &State, p: Paint, layers: &mut Vec<El>) {
                 "manage" => s.navigate(Screen::Manage),
                 "connect" => s.navigate(Screen::Connect),
                 "login" => s.navigate(Screen::Login),
+                #[cfg(target_os = "macos")]
+                "updates" => s.check_for_updates(),
                 _ if s.busy() => (),
                 _ if id.starts_with('s') => {
                     s.open_session(string(&s.sessions[index()]["name"]).to_owned())

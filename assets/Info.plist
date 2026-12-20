@@ -9,5 +9,9 @@
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>LSMinimumSystemVersion</key><string>12.0</string>
+  <key>SUFeedURL</key><string>https://mcpui.maxanderson.tech/updates/macos/appcast.xml</string>
+  <key>SUPublicEDKey</key><string>5E65lPsWGr/XatS/90R5gHIfOkRNhQ+q0M9mRuMpGVU=</string>
+  <key>SUEnableAutomaticChecks</key><true/>
 </dict>
 </plist>

@@ -14,6 +14,22 @@ on:
         description: Marketing version for the macOS bundle (defaults to the Cargo.toml version)
         type: string
         default: ''
+    outputs:
+      ed_signature:
+        description: Sparkle EdDSA signature of the signed macOS archive
+        value: ${{ jobs.build.outputs.ed_signature }}
+      length:
+        description: Size of the signed macOS archive in bytes
+        value: ${{ jobs.build.outputs.length }}
+      bundle_version:
+        description: CFBundleVersion of the signed macOS app
+        value: ${{ jobs.build.outputs.bundle_version }}
+      minimum_system_version:
+        description: LSMinimumSystemVersion of the signed macOS app
+        value: ${{ jobs.build.outputs.minimum_system_version }}
+      version:
+        description: CFBundleShortVersionString of the signed macOS app
+        value: ${{ jobs.build.outputs.version }}
     secrets:
       DEVELOPER_ID_P12:
         required: false
@@ -21,12 +37,21 @@ on:
         required: false
       APP_STORE_CONNECT_API_KEY:
         required: false
+      SPARKLE_ED_PRIVATE_KEY:
+        required: false
 permissions: {}
 jobs:
   build:
     name: ${{ matrix.target }}
     permissions:
       contents: read
+    # Only the signed macOS leg sets these; an empty output from another leg does not override them.
+    outputs:
+      ed_signature: ${{ steps.sparkle.outputs.ed_signature }}
+      length: ${{ steps.sparkle.outputs.length }}
+      bundle_version: ${{ steps.sparkle.outputs.bundle_version }}
+      minimum_system_version: ${{ steps.sparkle.outputs.minimum_system_version }}
+      version: ${{ steps.sparkle.outputs.version }}
     strategy:
       fail-fast: false
       matrix:
@@ -59,9 +84,10 @@ jobs:
           APP_STORE_CONNECT_API_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
           APP_STORE_CONNECT_API_KEY_ID: ${{ vars.APP_STORE_CONNECT_API_KEY_ID }}
           APP_STORE_CONNECT_API_ISSUER_ID: ${{ vars.APP_STORE_CONNECT_API_ISSUER_ID }}
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
         run: |
           missing=()
-          for name in DEVELOPER_ID_P12 DEVELOPER_ID_P12_PASSWORD APP_STORE_CONNECT_API_KEY APP_STORE_CONNECT_API_KEY_ID APP_STORE_CONNECT_API_ISSUER_ID; do
+          for name in DEVELOPER_ID_P12 DEVELOPER_ID_P12_PASSWORD APP_STORE_CONNECT_API_KEY APP_STORE_CONNECT_API_KEY_ID APP_STORE_CONNECT_API_ISSUER_ID SPARKLE_ED_PRIVATE_KEY; do
             [[ -n "${!name}" ]] || missing+=("$name")
           done
           if (( ${#missing[@]} )); then
@@ -148,6 +174,28 @@ jobs:
       - name: Package macOS
         if: runner.os == 'macOS'
         run: ditto -c -k --keepParent target/mcpui.app target/${{ matrix.archive }}
+      - name: Sign the update for Sparkle
+        id: sparkle
+        if: runner.os == 'macOS' && inputs.sign
+        env:
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+        run: |
+          archive="target/${{ matrix.archive }}"
+          plist=target/mcpui.app/Contents/Info.plist
+          key="$RUNNER_TEMP/sparkle.key"
+          trap 'rm -f "$key"' EXIT
+          (umask 077 && printenv SPARKLE_ED_PRIVATE_KEY > "$key")
+          # The same verified Sparkle release that build.rs linked and bundle-mac.sh embedded.
+          sign_update="$(sh scripts/sparkle.sh)/bin/sign_update"
+          signature="$("$sign_update" --ed-key-file "$key" -p "$archive")"
+          "$sign_update" --verify --ed-key-file "$key" "$archive" "$signature"
+          {
+            echo "ed_signature=$signature"
+            echo "length=$(stat -f %z "$archive")"
+            echo "bundle_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")"
+            echo "minimum_system_version=$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$plist")"
+            echo "version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")"
+          } >> "$GITHUB_OUTPUT"
       - name: Collect third-party notices
         if: runner.os != 'macOS'
         run: python scripts/notices.py
