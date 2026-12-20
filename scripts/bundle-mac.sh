@@ -8,5 +8,10 @@ cp assets/Info.plist "$app/Contents/Info.plist"
 cp assets/mcpui.icns "$app/Contents/Resources/mcpui.icns"
 python3 scripts/notices.py
 cp target/THIRD-PARTY-NOTICES.txt "$app/Contents/Resources/"
-codesign --force --sign - "$app"
+identity=${CODESIGN_IDENTITY:--}
+if [ "$identity" = - ]; then
+  codesign --force --options runtime --sign "$identity" "$app"
+else
+  codesign --force --options runtime --timestamp --sign "$identity" "$app"
+fi
 codesign --verify --strict "$app"

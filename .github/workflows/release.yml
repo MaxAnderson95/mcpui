@@ -31,6 +31,12 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/build.yml
+    with:
+      sign: true
+    secrets:
+      DEVELOPER_ID_P12: ${{ secrets.DEVELOPER_ID_P12 }}
+      DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+      APP_STORE_CONNECT_API_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
   publish:
     needs: packages
     runs-on: ubuntu-24.04
