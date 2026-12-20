@@ -16,10 +16,10 @@ on:
         default: ''
     outputs:
       ed_signature:
-        description: Sparkle EdDSA signature of the signed macOS archive
+        description: Sparkle EdDSA signature of the signed macOS disk image
         value: ${{ jobs.build.outputs.ed_signature }}
       length:
-        description: Size of the signed macOS archive in bytes
+        description: Size of the signed macOS disk image in bytes
         value: ${{ jobs.build.outputs.length }}
       bundle_version:
         description: CFBundleVersion of the signed macOS app
@@ -58,7 +58,7 @@ jobs:
         include:
           - os: macos-26
             target: aarch64-apple-darwin
-            archive: mcpui-macos-arm64.zip
+            archive: mcpui-macos-arm64.dmg
             developer_dir: /Applications/Xcode_26.6.app/Contents/Developer
           - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
@@ -142,7 +142,7 @@ jobs:
         env:
           APP_VERSION: ${{ inputs.app_version }}
         run: sh scripts/bundle-mac.sh target/${{ matrix.target }}/release/mcpui
-      - name: Notarize and staple
+      - name: Notarize and staple the app
         if: runner.os == 'macOS' && inputs.sign
         env:
           APP_STORE_CONNECT_API_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
@@ -171,9 +171,59 @@ jobs:
           assessment="$(spctl --assess --type execute --verbose=4 "$app" 2>&1)"
           echo "$assessment"
           grep -q 'source=Notarized Developer ID' <<<"$assessment"
-      - name: Package macOS
+      - name: Build the disk image
         if: runner.os == 'macOS'
-        run: ditto -c -k --keepParent target/mcpui.app target/${{ matrix.archive }}
+        run: bash scripts/build-dmg.sh target/mcpui.app target/${{ matrix.archive }}
+      - name: Sign, notarize and staple the disk image
+        if: runner.os == 'macOS' && inputs.sign
+        env:
+          APP_STORE_CONNECT_API_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
+          APP_STORE_CONNECT_API_KEY_ID: ${{ vars.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ vars.APP_STORE_CONNECT_API_ISSUER_ID }}
+        run: |
+          dmg="target/${{ matrix.archive }}"
+          key="$RUNNER_TEMP/notary-key.p8"
+          trap 'rm -f "$key"' EXIT
+          codesign --force --sign "$CODESIGN_IDENTITY" --timestamp "$dmg"
+          (umask 077 && printenv APP_STORE_CONNECT_API_KEY > "$key")
+          credentials=(--key "$key" --key-id "$APP_STORE_CONNECT_API_KEY_ID" --issuer "$APP_STORE_CONNECT_API_ISSUER_ID")
+          result="$(xcrun notarytool submit "$dmg" "${credentials[@]}" --wait --timeout 1h --output-format json)" || true
+          id="$(jq -r '.id // empty' <<<"$result")"
+          status="$(jq -r '.status // empty' <<<"$result")"
+          if [[ "$status" != Accepted ]]; then
+            echo "::error::Disk image notarization did not succeed (status: ${status:-none})"
+            echo "$result"
+            [[ -z "$id" ]] || xcrun notarytool log "$id" "${credentials[@]}" || true
+            exit 1
+          fi
+          xcrun stapler staple "$dmg"
+          xcrun stapler validate "$dmg"
+          assessment="$(spctl -a -t open --context context:primary-signature -vv "$dmg" 2>&1)"
+          echo "$assessment"
+          grep -q 'source=Notarized Developer ID' <<<"$assessment"
+      # Pull request builds are ad hoc signed, so they check the layout and signature but skip Gatekeeper.
+      - name: Verify the disk image contents
+        if: runner.os == 'macOS'
+        env:
+          SIGNED: ${{ inputs.sign }}
+        run: |
+          mountpoint="$RUNNER_TEMP/mcpui-dmg"
+          mkdir -p "$mountpoint"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mountpoint" "target/${{ matrix.archive }}"
+          trap 'hdiutil detach "$mountpoint"' EXIT
+          contents="$(ls -A "$mountpoint")"
+          if [[ "$contents" != $'Applications\nmcpui.app' ]]; then
+            echo "::error::The disk image must hold only mcpui.app and Applications, found: ${contents//$'\n'/, }"
+            exit 1
+          fi
+          if [[ ! -L "$mountpoint/Applications" || "$(readlink "$mountpoint/Applications")" != /Applications ]]; then
+            echo "::error::Applications in the disk image is not a symlink to /Applications"
+            exit 1
+          fi
+          codesign --verify --strict --deep --verbose=2 "$mountpoint/mcpui.app"
+          if [[ "$SIGNED" == true ]]; then
+            spctl -a -vv "$mountpoint/mcpui.app"
+          fi
       - name: Sign the update for Sparkle
         id: sparkle
         if: runner.os == 'macOS' && inputs.sign
