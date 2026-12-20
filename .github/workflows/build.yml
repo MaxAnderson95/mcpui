@@ -4,23 +4,29 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
-permissions:
-  contents: read
+  workflow_call:
+permissions: {}
 jobs:
   build:
     name: ${{ matrix.target }}
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: macos-15
             target: aarch64-apple-darwin
+            archive: mcpui-macos-arm64.zip
           - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
+            archive: mcpui-linux-x64.tar.gz
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
+            archive: mcpui-linux-arm64.tar.gz
           - os: windows-2025
             target: x86_64-pc-windows-msvc
+            archive: mcpui-windows-x64.zip
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -32,9 +38,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libvulkan1 libxkbcommon-dev libwayland-dev
       - run: rustup toolchain install 1.99.1 --profile minimal --component rustfmt,clippy
-      - run: cargo +1.99.1 fmt --check
-      - run: cargo +1.99.1 clippy --locked --all-targets -- -D warnings
-      - run: cargo +1.99.1 test --locked
+      - run: rustup override set 1.99.1
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
@@ -42,23 +49,24 @@ jobs:
       - name: Test the local lab with mcpc
         env:
           MCPUI_MCPC: ${{ github.workspace }}/target/lab/node_modules/@apify/mcpc/bin/mcpc
-        run: cargo +1.99.1 test --locked -- --ignored
-      - run: cargo +1.99.1 build --locked --release --target ${{ matrix.target }}
+        run: cargo test --locked -- --ignored
+      - run: cargo build --locked --release --target ${{ matrix.target }}
       - name: Package macOS
         if: runner.os == 'macOS'
         run: |
           sh scripts/bundle-mac.sh target/${{ matrix.target }}/release/mcpui
-          ditto -c -k --keepParent target/mcpui.app target/mcpui.zip
+          ditto -c -k --keepParent target/mcpui.app target/${{ matrix.archive }}
+      - name: Collect third-party notices
+        if: runner.os != 'macOS'
+        run: python scripts/notices.py
       - name: Package Linux
         if: runner.os == 'Linux'
-        run: tar -czf target/mcpui.tar.gz -C target/${{ matrix.target }}/release mcpui
+        run: tar -czf target/${{ matrix.archive }} -C target THIRD-PARTY-NOTICES.txt -C ${{ matrix.target }}/release mcpui
       - name: Package Windows
         if: runner.os == 'Windows'
-        run: Compress-Archive target/${{ matrix.target }}/release/mcpui.exe target/mcpui.zip
+        run: Compress-Archive -Path target/${{ matrix.target }}/release/mcpui.exe,target/THIRD-PARTY-NOTICES.txt -DestinationPath target/${{ matrix.archive }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mcpui-${{ matrix.target }}
-          path: |
-            target/mcpui.zip
-            target/mcpui.tar.gz
+          path: target/${{ matrix.archive }}
           if-no-files-found: error
