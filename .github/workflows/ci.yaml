@@ -10,6 +10,10 @@ on:
         description: Sign the macOS app with Developer ID and notarize it
         type: boolean
         default: false
+      app_version:
+        description: Marketing version for the macOS bundle (defaults to the Cargo.toml version)
+        type: string
+        default: ''
     secrets:
       DEVELOPER_ID_P12:
         required: false
@@ -27,9 +31,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
+          - os: macos-26
             target: aarch64-apple-darwin
             archive: mcpui-macos-arm64.zip
+            developer_dir: /Applications/Xcode_26.6.app/Contents/Developer
           - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             archive: mcpui-linux-x64.tar.gz
@@ -40,6 +45,8 @@ jobs:
             target: x86_64-pc-windows-msvc
             archive: mcpui-windows-x64.zip
     runs-on: ${{ matrix.os }}
+    env:
+      DEVELOPER_DIR: ${{ matrix.developer_dir }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -106,6 +113,8 @@ jobs:
           echo "SIGNING_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
       - name: Bundle macOS
         if: runner.os == 'macOS'
+        env:
+          APP_VERSION: ${{ inputs.app_version }}
         run: sh scripts/bundle-mac.sh target/${{ matrix.target }}/release/mcpui
       - name: Notarize and staple
         if: runner.os == 'macOS' && inputs.sign

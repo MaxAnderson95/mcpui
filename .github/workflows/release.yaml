@@ -1,38 +1,56 @@
 name: Publish release
 on:
   push:
-    tags: ['v*']
+    tags: ['v[0-9]*.[0-9]*.[0-9]*']
 permissions: {}
 jobs:
   validate:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+    outputs:
+      app_version: ${{ steps.version.outputs.app_version }}
     steps:
+      - name: Require an annotated tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [[ "$(gh api "repos/${GH_REPO}/git/ref/tags/${TAG}" --jq .object.type)" != tag ]]; then
+            echo "::error::$TAG is a lightweight tag; releases need an annotated tag (git tag -a)"
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Verify annotated tag and package versions
+      - name: Verify the tag matches Cargo.toml
         run: |
-          test "$(git cat-file -t "$GITHUB_REF")" = tag
           test "$(git rev-parse "$GITHUB_REF^{commit}")" = "$(git rev-parse HEAD)"
           python3 - <<'PY'
-          import os, pathlib, plistlib, re, tomllib
+          import os, pathlib, re, tomllib
           version = tomllib.loads(pathlib.Path("Cargo.toml").read_text())["package"]["version"]
-          bundle = plistlib.loads(pathlib.Path("assets/Info.plist").read_bytes())
           if not re.fullmatch(r"(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}", version):
               raise SystemExit("Expected a stable major.minor.patch version")
-          if os.environ["GITHUB_REF_NAME"] != "v" + version or bundle["CFBundleShortVersionString"] != version:
-              raise SystemExit("The tag, Cargo.toml and Info.plist must agree")
+          if os.environ["GITHUB_REF_NAME"] != "v" + version:
+              raise SystemExit("The tag and Cargo.toml must agree")
           PY
+      - name: Set APP_VERSION from the tag
+        id: version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          echo "app_version=${version%%[-+]*}" >> "$GITHUB_OUTPUT"
   packages:
     needs: validate
     permissions:
       contents: read
-    uses: ./.github/workflows/build.yml
+    uses: ./.github/workflows/ci.yaml
     with:
       sign: true
+      app_version: ${{ needs.validate.outputs.app_version }}
     secrets:
       DEVELOPER_ID_P12: ${{ secrets.DEVELOPER_ID_P12 }}
       DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
@@ -57,13 +75,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
         run: |
           test "$(git rev-parse "$GITHUB_REF^{commit}")" = "$(git rev-parse HEAD)"
-          git for-each-ref --format='%(contents:subject)%0a%0a%(contents:body)' "$GITHUB_REF" > "$RUNNER_TEMP/notes.md"
-          archives=(mcpui-macos-arm64.zip mcpui-windows-x64.zip mcpui-linux-x64.tar.gz mcpui-linux-arm64.tar.gz)
-          for archive in "${archives[@]}"; do
-            test -s "$archive"
+          archives=()
+          for platform in macos-arm64.zip windows-x64.zip linux-x64.tar.gz linux-arm64.tar.gz; do
+            test -s "mcpui-$platform"
+            mv "mcpui-$platform" "mcpui-$TAG-$platform"
+            archives+=("mcpui-$TAG-$platform")
           done
           sha256sum "${archives[@]}" > SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --verify-tag --latest \
-            --title "mcpui $GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md" "${archives[@]}" SHA256SUMS
+          gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes "${archives[@]}" SHA256SUMS
