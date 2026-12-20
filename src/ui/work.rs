@@ -1,9 +1,12 @@
+use super::json::Target;
 use super::*;
 use rune::{Cursor, Phase};
-use rune_kit::CodeEditor;
 use std::borrow::Cow;
 
 pub fn view(s: &State, p: Paint, width: f32, height: f32, layers: &mut Vec<El>) -> El {
+    if let Some(target) = s.editor.expanded {
+        return json::expanded(s, p, target, height);
+    }
     let rail = (width * 0.26)
         .clamp(186., 300.)
         .min((width - 396.).max(120.));
@@ -45,7 +48,12 @@ pub fn view(s: &State, p: Paint, width: f32, height: f32, layers: &mut Vec<El>) 
         0.
     } else {
         let h = if s.split == 0. {
-            (space * 0.5).max(330.)
+            let share = if !s.draft.raw && s.draft.fields.iter().any(Field::is_json) {
+                0.62
+            } else {
+                0.5
+            };
+            (space * share).max(330.)
         } else {
             s.split
         };
@@ -276,6 +284,7 @@ fn request(s: &State, item: &Item, p: Paint, h: f32, w: f32, layers: &mut Vec<El
     };
     tabs = tabs
         .child(segment(p, "Request view", names, s.request_tab, |s, i| {
+            s.editor = Default::default();
             s.request_tab = i
         }))
         .child(spacer());
@@ -285,7 +294,10 @@ fn request(s: &State, item: &Item, p: Paint, h: f32, w: f32, layers: &mut Vec<El
             "Arguments",
             &["Form", "JSON"],
             draft.raw as usize,
-            |s, i| s.error = s.draft.switch(i == 1).err(),
+            |s, i| {
+                s.editor = Default::default();
+                s.error = s.draft.switch(i == 1).err()
+            },
         ));
     }
     let mut body = col()
@@ -436,30 +448,7 @@ fn inputs(s: &State, p: Paint, mut body: El, layers: &mut Vec<El>) -> El {
     }
     if d.has_body() {
         if d.raw {
-            body = body
-                .child(
-                    CodeEditor::new(&d.body)
-                        .key("body")
-                        .label("JSON arguments")
-                        .language("json")
-                        .height(154.)
-                        .wrap_anywhere(true)
-                        .tab_width(2)
-                        .scroll_bar(true)
-                        .auto_close_pairs(true)
-                        .on_edit(|s: &mut State| &mut s.draft.body)
-                        .on_change(|s: &mut State, _| s.error = None)
-                        .build(p.k),
-                )
-                .child(
-                    row().child(small(p, "Format JSON", |s| match s.draft.arguments() {
-                        Ok(value) => {
-                            s.error = None;
-                            s.draft.body = TextEdit::new(pretty(&value));
-                        }
-                        Err(e) => s.error = Some(e),
-                    })),
-                );
+            body = body.child(json::editor(s, p, Target::Body, 154.));
         } else {
             for (i, f) in d.fields.iter().enumerate() {
                 let mut line = row()
@@ -473,13 +462,20 @@ fn inputs(s: &State, p: Paint, mut body: El, layers: &mut Vec<El>) -> El {
                 line = line.child(spacer());
                 if f.present && !f.required {
                     line = line.child(small(p, "Omit", move |s| {
+                        s.editor = Default::default();
+                        s.error = None;
                         let field = &mut s.draft.fields[i];
                         field.present = false;
                         field.value = TextEdit::default();
                     }));
                 }
+                if f.is_json() {
+                    line = line.child(json::controls(p, Target::Field(i)));
+                }
                 let mut control = col().gap(5.).key(format!("arg-{i}")).child(line);
-                if !f.choices.is_empty()
+                if f.is_json() {
+                    control = control.child(json::editor(s, p, Target::Field(i), 136.));
+                } else if !f.choices.is_empty()
                     && f.choices.len() <= 4
                     && f.choices.iter().map(|v| display(v).len()).sum::<usize>() <= 32
                     || f.kind == "boolean" && f.choices.is_empty()

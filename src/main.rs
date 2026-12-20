@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod bridge;
+mod completion;
 mod connect;
 mod request;
 #[cfg(debug_assertions)]
@@ -24,6 +25,9 @@ fn shortcut(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if s.palette.is_open() {
         return false;
+    }
+    if ev.key == Key::Escape && s.editor.collapse(tx) {
+        return true;
     }
     if ev.is_command('n') {
         s.navigate(Screen::Connect);

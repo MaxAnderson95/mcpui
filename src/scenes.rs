@@ -18,6 +18,11 @@ pub const SCENES: &[Scene] = &[
         s.screen = Screen::Manage;
     }),
     ("workbench", workspace),
+    ("nested", |s| {
+        workspace(s);
+        s.select(4);
+        s.output = None;
+    }),
     ("light", |s| {
         workspace(s);
         s.dark = Some(false);
@@ -60,7 +65,18 @@ fn workspace(s: &mut State) {
         {"name":"convert_temperature","description":"Convert a temperature between Celsius and Fahrenheit. Returns the converted value and its unit.","annotations":{"readOnlyHint":true},"inputSchema":{"properties":{"value":{"type":"number","description":"Temperature to convert.","default":21},"unit":{"type":"string","enum":["C","F"],"description":"Unit of the input temperature.","default":"C"}},"required":["value","unit"]}},
         {"name":"echo","description":"Inspect a round trip with text and nested JSON."},
         {"name":"slow_response","description":"Wait five seconds before returning a result."},
-        {"name":"return_error","description":"Return a tool error to test the inspector."}
+        {"name":"return_error","description":"Return a tool error to test the inspector."},
+        {"name":"dispatch","description":"Send a request to a service.","inputSchema":{
+            "type":"object","properties":{
+                "method":{"type":"string","default":"search"},
+                "payload":{"type":"object","description":"The input for this method.","properties":{
+                    "query":{"type":"string"},
+                    "includeArchived":{"type":"boolean"},
+                    "limit":{"type":"integer"},
+                    "sort":{"type":"string","enum":["ascending","descending"]}
+                },"default":{"query":"telemetry","limit":10}}
+            },"required":["method","payload"]
+        }}
     ]);
     s.catalog.insert(
         Group::Tools,
