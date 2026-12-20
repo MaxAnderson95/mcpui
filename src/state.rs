@@ -850,8 +850,10 @@ mod tests {
         s.draft.extra = TextEdit::new("15m");
         s.refresh();
         assert_eq!(s.draft.command, "logs");
-        assert_eq!(s.draft.target.text, "37");
-        assert_eq!(s.draft.extra.text, "15m");
+        assert_eq!(
+            s.draft.build(&s.session).unwrap().args,
+            ["@lab", "logs", "-n", "37", "--since=15m"]
+        );
     }
 
     #[test]
@@ -978,7 +980,8 @@ mod tests {
         settle(&mut state);
         let logs = state.output.as_ref().unwrap();
         assert!(logs.error.is_none());
-        assert!(logs.command.ends_with("logs -n 10"));
+        let records: Vec<Value> = serde_json::from_str(&logs.json).unwrap();
+        assert!(records.len() <= 10);
         state.inspect(3);
         state.draft.global = true;
         state.draft.target = TextEdit::new("temperature");
