@@ -8,15 +8,15 @@ Test MCP servers from your desktop. Fill in a form or edit JSON, run a tool, and
 ## Install
 
 1. Install [Node.js](https://nodejs.org/) 22.12 or newer, then run `npm install -g @apify/mcpc@0.8.0`. On macOS you can also use `brew install mcpc`.
-2. Download the [latest release](https://github.com/MaxAnderson95/mcpui/releases/latest) for your computer and extract the archive.
+2. Download the [latest release](https://github.com/MaxAnderson95/mcpui/releases/latest) for your computer.
 
 | Download | Run |
 | --- | --- |
-| [macOS · Apple silicon](https://github.com/MaxAnderson95/mcpui/releases/latest): `mcpui-v<version>-macos-arm64.zip` | Drag `mcpui.app` to Applications. |
-| [Windows · x64](https://github.com/MaxAnderson95/mcpui/releases/latest): `mcpui-v<version>-windows-x64.zip` | Open `mcpui.exe`. |
-| [Linux](https://github.com/MaxAnderson95/mcpui/releases/latest): `mcpui-v<version>-linux-x64.tar.gz` or `mcpui-v<version>-linux-arm64.tar.gz` | Run `./mcpui` in a desktop session with a Vulkan driver. |
+| [macOS · Apple silicon](https://github.com/MaxAnderson95/mcpui/releases/latest): `mcpui-v<version>-macos-arm64.dmg` | Open the disk image, drag mcpui onto the Applications folder, then close the window and eject the disk image. |
+| [Windows · x64](https://github.com/MaxAnderson95/mcpui/releases/latest): `mcpui-v<version>-windows-x64.zip` | Extract the archive and open `mcpui.exe`. |
+| [Linux](https://github.com/MaxAnderson95/mcpui/releases/latest): `mcpui-v<version>-linux-x64.tar.gz` or `mcpui-v<version>-linux-arm64.tar.gz` | Extract the archive and run `./mcpui` in a desktop session with a Vulkan driver. |
 
-The Mac app is signed with a Developer ID and notarized by Apple, so it opens without a security warning.
+The Mac app and its disk image are signed with a Developer ID and notarized by Apple, so they open without a security warning.
 
 On macOS 12 or newer, mcpui updates itself with [Sparkle](https://sparkle-project.org). It checks for a new release once a day and asks before installing one; when an update arrives while you are working elsewhere, the title bar shows "Update to X.Y.Z" instead of interrupting. Choose **mcpui › Check for Updates…** to check now, and find the switches for automatic checks and automatic installs under **Manage mcpc › Updates**. Copies older than the first release with Sparkle do not update themselves, so download that release by hand once. Windows and Linux builds do not update themselves.
 
