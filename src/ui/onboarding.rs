@@ -482,6 +482,10 @@ fn manage(s: &State, p: Paint) -> El {
     if s.profiles.is_empty() {
         body = body.child(caption(p, "Sign in to save credentials with mcpc."));
     }
+    #[cfg(target_os = "macos")]
+    if let Some(updater) = &s.updater {
+        body = updates(p, updater, body.child(rule(p)));
+    }
     body = body
         .child(rule(p))
         .child(title(p, "Clean up mcpc"))
@@ -512,4 +516,52 @@ fn manage(s: &State, p: Paint) -> El {
         ));
     }
     body
+}
+
+#[cfg(target_os = "macos")]
+fn updates(p: Paint, updater: &crate::updater::Updater, body: El) -> El {
+    use crate::updater::Updater;
+    let checks = updater.checks_automatically();
+    let installed = format!("mcpui {} is installed.", Updater::version());
+    body.child(
+        row()
+            .center_y()
+            .child(title(p, "Updates"))
+            .child(spacer())
+            .child(
+                Button::new("Check now")
+                    .key("check-updates")
+                    .disabled(!updater.can_check())
+                    .on_press(State::check_for_updates)
+                    .build(p),
+            ),
+    )
+    .child(caption(
+        p,
+        match updater.pending_version() {
+            Some(version) => format!("{installed} Version {version} is ready."),
+            None => installed,
+        },
+    ))
+    .child(switch(
+        p,
+        "Check for updates automatically",
+        checks,
+        |s, on| {
+            if let Some(u) = &s.updater {
+                u.set_checks_automatically(on);
+            }
+        },
+    ))
+    .child(
+        SettingsRow::new("install-updates", "Install updates automatically")
+            .description("Download updates in the background and install them when mcpui quits.")
+            .disabled(!checks)
+            .switch(updater.installs_automatically(), |s: &mut State, on| {
+                if let Some(u) = &s.updater {
+                    u.set_installs_automatically(on);
+                }
+            })
+            .build(p),
+    )
 }

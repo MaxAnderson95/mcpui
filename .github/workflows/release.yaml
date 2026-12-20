@@ -55,11 +55,13 @@ jobs:
       DEVELOPER_ID_P12: ${{ secrets.DEVELOPER_ID_P12 }}
       DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
       APP_STORE_CONNECT_API_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
+      SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
   publish:
     needs: packages
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      actions: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -86,3 +88,29 @@ jobs:
           done
           sha256sum "${archives[@]}" > SHA256SUMS
           gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes "${archives[@]}" SHA256SUMS
+      # validate allows only stable versions, so every release reaches the update feed.
+      - name: Attach the Sparkle appcast
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          APP_NAME: mcpui
+          FEED_URL: https://mcpui.maxanderson.tech/updates/macos/appcast.xml
+          ASSET: mcpui-${{ github.ref_name }}-macos-arm64.zip
+          APP_VERSION: ${{ needs.packages.outputs.version }}
+          BUNDLE_VERSION: ${{ needs.packages.outputs.bundle_version }}
+          MINIMUM_SYSTEM_VERSION: ${{ needs.packages.outputs.minimum_system_version }}
+          ED_SIGNATURE: ${{ needs.packages.outputs.ed_signature }}
+          LENGTH: ${{ needs.packages.outputs.length }}
+          NOTES_HTML: ${{ runner.temp }}/notes.html
+        run: |
+          gh release view "$TAG" --json body --jq .body > "$RUNNER_TEMP/notes.md"
+          gh api markdown -f mode=gfm -f context="$GH_REPO" -F text=@"$RUNNER_TEMP/notes.md" > "$NOTES_HTML"
+          bash scripts/appcast.sh > "$RUNNER_TEMP/appcast.xml"
+          gh release upload "$TAG" "$RUNNER_TEMP/appcast.xml"
+      # Pages serves only deployments from main, and a dispatch is the one event GITHUB_TOKEN can still trigger.
+      - name: Publish the update feed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow run pages.yaml --ref main

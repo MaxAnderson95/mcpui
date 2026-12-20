@@ -8,6 +8,8 @@ mod request;
 mod scenes;
 mod state;
 mod ui;
+#[cfg(target_os = "macos")]
+mod updater;
 
 use rune::{App, AppSpec, Chrome, Key, KeyEvent, Tx, WindowOptions};
 use state::{Screen, State};
@@ -63,6 +65,17 @@ fn app() -> App<State> {
     let app = App::new(spec)
         .on_key_capture(shortcut)
         .window_options(WindowOptions::default().min_size(MIN).resizable(true));
+    #[cfg(target_os = "macos")]
+    let app = if updater::Updater::configured() {
+        app.menu_item(
+            rune::MenuItem::new("Check for Updates…", |s: &mut State, _| {
+                s.check_for_updates()
+            })
+            .id("check-for-updates"),
+        )
+    } else {
+        app
+    };
     if cfg!(target_os = "macos") {
         app.chrome(Chrome {
             full_size_content: true,

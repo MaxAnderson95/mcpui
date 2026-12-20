@@ -18,6 +18,8 @@ Test MCP servers from your desktop. Fill in a form or edit JSON, run a tool, and
 
 The Mac app is signed with a Developer ID and notarized by Apple, so it opens without a security warning.
 
+On macOS 12 or newer, mcpui updates itself with [Sparkle](https://sparkle-project.org). It checks for a new release once a day and asks before installing one; when an update arrives while you are working elsewhere, the title bar shows "Update to X.Y.Z" instead of interrupting. Choose **mcpui › Check for Updates…** to check now, and find the switches for automatic checks and automatic installs under **Manage mcpc › Updates**. Copies older than the first release with Sparkle do not update themselves, so download that release by hand once. Windows and Linux builds do not update themselves.
+
 ## Try it
 
 Choose **Try the local lab**, then **Call tool**. The built-in example converts 21 °C to 69.8 °F. No account needed.

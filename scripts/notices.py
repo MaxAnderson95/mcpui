@@ -32,6 +32,9 @@ def notices(packages):
         label = f'{package["name"]} {package["version"]}'
         directory = Path(package["manifest_path"]).parent
         files = sorted(directory.glob("LICENSE*"))
+        if not files and package["name"].startswith("objc2"):
+            # The objc2 crates are MIT licensed but do not package the license text.
+            files = [Path(__file__).parents[1] / "assets/licenses/objc2-LICENSE-MIT.txt"]
         if not files:
             raise SystemExit(f"Missing license for {label}")
         for file in files:
