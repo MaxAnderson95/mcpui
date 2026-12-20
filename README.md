@@ -12,11 +12,11 @@ Test MCP servers from your desktop. Fill in a form or edit JSON, run a tool, and
 
 | Download | Run |
 | --- | --- |
-| [macOS · Apple silicon](https://github.com/MaxAnderson95/mcpui/releases/latest/download/mcpui-macos-arm64.zip) | Drag `mcpui.app` to Applications. |
-| [Windows · x64](https://github.com/MaxAnderson95/mcpui/releases/latest/download/mcpui-windows-x64.zip) | Open `mcpui.exe`. |
-| [Linux · x64](https://github.com/MaxAnderson95/mcpui/releases/latest/download/mcpui-linux-x64.tar.gz) or [arm64](https://github.com/MaxAnderson95/mcpui/releases/latest/download/mcpui-linux-arm64.tar.gz) | Run `./mcpui` in a desktop session with a Vulkan driver. |
+| [macOS · Apple silicon](https://github.com/MaxAnderson95/mcpui/releases/latest): `mcpui-v<version>-macos-arm64.zip` | Drag `mcpui.app` to Applications. |
+| [Windows · x64](https://github.com/MaxAnderson95/mcpui/releases/latest): `mcpui-v<version>-windows-x64.zip` | Open `mcpui.exe`. |
+| [Linux](https://github.com/MaxAnderson95/mcpui/releases/latest): `mcpui-v<version>-linux-x64.tar.gz` or `mcpui-v<version>-linux-arm64.tar.gz` | Run `./mcpui` in a desktop session with a Vulkan driver. |
 
-The Mac app is ad hoc signed and not notarized. If macOS blocks it, follow [Apple’s instructions for opening an app you trust](https://support.apple.com/en-us/102445).
+The Mac app is signed with a Developer ID and notarized by Apple, so it opens without a security warning.
 
 ## Try it
 
