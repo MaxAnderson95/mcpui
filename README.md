@@ -24,6 +24,6 @@ On macOS 12 or newer, mcpui updates itself with [Sparkle](https://sparkle-projec
 
 Choose **Try the local lab**, then **Call tool**. The built-in example converts 21 °C to 69.8 °F. No account needed.
 
-To use your own server, choose **Connect a server** and enter its URL or select a trusted MCP config file. Existing mcpc sessions and sign-ins are shared with the app. Sessions stay open when you quit; close them in **Manage mcpc**.
+To use your own server, choose **Connect a server** and enter its URL or select a trusted MCP config file. Existing mcpc sessions and sign-ins are shared with the app, which reconnects dropped sessions on its own. Sessions stay open when you quit; close them in **Manage mcpc**.
 
 Press **⌘K** on macOS or **Ctrl+K** on Windows and Linux to find a tool, session or command.

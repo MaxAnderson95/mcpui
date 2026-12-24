@@ -10,6 +10,7 @@ mod state;
 mod ui;
 #[cfg(target_os = "macos")]
 mod updater;
+mod watch;
 
 use rune::{App, AppSpec, Chrome, Key, KeyEvent, Tx, WindowOptions};
 use state::{Screen, State};

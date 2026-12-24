@@ -2,6 +2,7 @@ use crate::{
     bridge::{self, Reply},
     connect::{Connection, TempConfig},
     request::*,
+    watch::Watch,
 };
 use anomaly_rune_ui::{PaletteState, PickerState, SidebarState, Toast, ToastHost};
 use rune::{TextEdit, Tx, Waker};
@@ -153,6 +154,7 @@ pub struct State {
     pub wrap: bool,
     pub expanded: bool,
     pub offline: bool,
+    pub watch: Watch,
     running: Option<Running>,
     wake: Option<Waker>,
     drafts: HashMap<(Group, usize), Draft>,
@@ -288,6 +290,7 @@ impl State {
         } else {
             None
         };
+        self.watch.discard();
         let cancel = Arc::new(AtomicBool::new(false));
         let signal = cancel.clone();
         let (tx, rx) = mpsc::channel();
@@ -364,11 +367,15 @@ impl State {
             match running.rx.try_recv() {
                 Ok(result) => {
                     let job = self.running.take().unwrap();
+                    let listed = matches!(job.job, Job::Inventory);
                     self.finish(job, result, tx);
                     changed = true;
                     if self.follow {
                         self.next_logs = now + 1.5;
                         tx.wake_after(Duration::from_millis(1500));
+                    } else if !listed {
+                        // mcpc restarts a dropped bridge to serve a request.
+                        self.watch.check_now();
                     }
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
@@ -383,6 +390,16 @@ impl State {
         if self.follow && !self.busy() && now >= self.next_logs {
             self.submit();
             changed = true;
+        }
+        // A request may be restarting its own bridge. Listing sessions then could
+        // make mcpc start a second one. Poll again after an answer to schedule the
+        // next check, since an idle app has no other frame to do it.
+        while !self.busy()
+            && !self.offline
+            && let Some(wake) = &self.wake
+            && let Some(data) = self.watch.poll(now, wake, tx)
+        {
+            changed |= self.apply_inventory(data, false);
         }
         // Arm the delay after any follow-up job starts. Fast reads should never
         // flash the progress label, even when logs refresh automatically.
@@ -461,32 +478,11 @@ impl State {
                 let mut data = reply.data;
                 match job.job {
                     Job::Inventory => {
-                        let Some(sessions) = data["sessions"].as_array() else {
+                        if !self.apply_inventory(data, true) {
                             self.error = Some(
                                 "Unexpected mcpc output. Install @apify/mcpc 0.8.0 or newer."
                                     .into(),
                             );
-                            return;
-                        };
-                        self.sessions = sessions.clone();
-                        self.profiles = data["profiles"].as_array().cloned().unwrap_or_default();
-                        let before = self.history.len();
-                        self.history.retain(|record| {
-                            self.sessions.iter().any(|v| v["name"] == record.session)
-                        });
-                        if self.group == Group::History && before != self.history.len() {
-                            self.clear_selection();
-                        }
-                        if self.current().is_none() {
-                            self.reset_session(String::new());
-                            if self.screen == Screen::Work {
-                                self.screen = Screen::Welcome;
-                            }
-                        } else if self.screen == Screen::Work && self.item().is_none() {
-                            if self.group == Group::Tools {
-                                self.group = self.landing_group();
-                            }
-                            self.go(self.group);
                         }
                     }
                     Job::List(group) => {
@@ -550,6 +546,53 @@ impl State {
                 }
             }
         }
+    }
+
+    /// Takes a session list from mcpc, or returns false if `data` is not one.
+    /// A background list (`requested` false) leaves the open request alone unless
+    /// its session is gone.
+    fn apply_inventory(&mut self, mut data: Value, requested: bool) -> bool {
+        let Value::Array(sessions) = data["sessions"].take() else {
+            return false;
+        };
+        let was_live = self.is_live();
+        self.watch.observe(&sessions);
+        self.sessions = sessions;
+        self.profiles = data["profiles"].as_array().cloned().unwrap_or_default();
+        let before = self.history.len();
+        self.history
+            .retain(|record| self.sessions.iter().any(|v| v["name"] == record.session));
+        let history_changed = self.group == Group::History && before != self.history.len();
+        if history_changed {
+            self.clear_selection();
+        }
+        // A list that failed while the server was away can load now.
+        let recovered = !was_live
+            && self.is_live()
+            && self.group.list().is_some()
+            && !self.catalog.contains_key(&self.group);
+        if self.current().is_none() {
+            // A background list may find the same session missing every time.
+            if requested || !self.session.is_empty() {
+                self.reset_session(String::new());
+            }
+            if self.screen == Screen::Work {
+                self.screen = Screen::Welcome;
+            }
+        } else if self.screen == Screen::Work
+            && self.item().is_none()
+            && (requested || history_changed || recovered)
+        {
+            if self.group == Group::Tools {
+                self.group = self.landing_group();
+            }
+            self.go(self.group);
+        }
+        true
+    }
+
+    fn is_live(&self) -> bool {
+        self.current().is_some_and(|v| v["status"] == "live")
     }
 
     pub fn current(&self) -> Option<&Value> {
@@ -858,6 +901,74 @@ mod tests {
     }
 
     #[test]
+    fn background_checks_update_status_without_touching_the_open_request() {
+        let list = |status: &str| serde_json::json!({"sessions":[{"name":"@lab","status":status}]});
+        let mut s = State::default();
+        s.session = "@lab".into();
+        s.screen = Screen::Work;
+        assert!(s.apply_inventory(list("reconnecting"), false));
+        s.catalog.insert(
+            Group::Tools,
+            vec![Item::from_list(Group::Tools, serde_json::json!({"name":"echo"})).unwrap()],
+        );
+        s.go(Group::Tools);
+        s.draft.body = TextEdit::new("typed");
+        s.error = Some("shown".into());
+        s.filter = TextEdit::new("no match");
+        assert!(s.apply_inventory(list("live"), false));
+        assert_eq!(s.current().unwrap()["status"], "live");
+        assert_eq!(s.draft.body.text, "typed");
+        assert_eq!(s.filter.text, "no match");
+        assert_eq!(s.error.as_deref(), Some("shown"));
+
+        // Without a loaded list, coming back retries it and clears the old error.
+        s.apply_inventory(list("crashed"), false);
+        s.catalog.clear();
+        s.selected = None;
+        s.apply_inventory(list("reconnecting"), false);
+        assert_eq!(s.error.as_deref(), Some("shown"));
+        s.apply_inventory(list("live"), false);
+        assert!(s.error.is_none());
+
+        s.apply_inventory(serde_json::json!({"sessions":[]}), false);
+        assert!(s.session.is_empty());
+        assert!(s.screen == Screen::Welcome);
+        s.error = Some("shown".into());
+        s.apply_inventory(serde_json::json!({"sessions":[]}), false);
+        assert_eq!(s.error.as_deref(), Some("shown"));
+    }
+
+    #[test]
+    fn focusing_the_window_checks_sessions() {
+        let mut rt = crate::app()
+            .init(|| {
+                let mut s = State::default();
+                s.offline = true;
+                s
+            })
+            .headless_runtime(crate::MIN, rune::Env::new(true, 1.));
+        rt.frame(0.);
+        rt.window_focus(false);
+        rt.frame(1. / 60.);
+        assert_eq!(rt.state.watch.due(), None);
+        rt.window_focus(true);
+        rt.frame(1. / 60.);
+        assert_eq!(rt.state.watch.due(), Some(0.));
+    }
+
+    #[test]
+    fn an_answered_check_schedules_the_next_one_without_another_frame() {
+        let mut s = State::default();
+        s.wake = Some(Arc::new(|| ()));
+        for (status, due) in [("live", 115.), ("reconnecting", 100.5)] {
+            s.watch
+                .answer(serde_json::json!({"sessions":[{"name":"@lab","status":status}]}));
+            assert!(s.poll(100., &mut Tx::default()));
+            assert_eq!(s.watch.due(), Some(due));
+        }
+    }
+
+    #[test]
     fn refresh_keeps_the_current_server_action_and_log_filters() {
         let mut s = State::default();
         s.session = "@lab".into();
@@ -918,7 +1029,7 @@ mod tests {
             let _ = tx.send(());
         }));
         let settle = |s: &mut State| {
-            while s.busy() || s.file_result.is_some() {
+            while s.busy() || s.file_result.is_some() || s.watch.checking() {
                 rx.recv_timeout(Duration::from_secs(20)).unwrap();
                 s.poll(0., &mut Tx::default());
                 assert!(s.error.is_none(), "{:?}", s.error);
@@ -931,9 +1042,12 @@ mod tests {
         settle(&mut state);
         assert_eq!(state.session, "@mcpui-lab");
         assert_eq!(state.filtered.len(), 4);
+        // A finished request replaces a stale status without a refresh.
+        state.sessions[0]["status"] = "reconnecting".into();
         state.submit();
         settle(&mut state);
         assert!(state.output.as_ref().unwrap().content.contains("69.8"));
+        assert_eq!(state.current().unwrap()["status"], "live");
         let file = std::path::Path::new(&home).join("arguments.json");
         state.transfer(file.clone(), Some(r#"{"value":32,"unit":"F"}"#.into()));
         settle(&mut state);
