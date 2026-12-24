@@ -489,7 +489,9 @@ fn palette(s: &State, p: Paint, layers: &mut Vec<El>) {
                 "updates" => s.check_for_updates(),
                 _ if s.busy() => (),
                 _ if id.starts_with('s') => {
-                    s.open_session(string(&s.sessions[index()]["name"]).to_owned())
+                    if let Some(session) = s.sessions.get(index()) {
+                        s.open_session(string(&session["name"]).to_owned())
+                    }
                 }
                 _ if id.starts_with('g') => s.go(Group::ALL[index()]),
                 _ if id.starts_with('a') => s.inspect(index()),
@@ -604,5 +606,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .mount(p, &mut layers);
     }
     ToastOverlay::new(&s.toasts, |s: &mut State| &mut s.toasts).mount(p, cx, &mut layers);
-    rune_kit::root(root, layers)
+    rune_kit::root(root, layers).on_window_focus(|s: &mut State, focused, _| {
+        if focused {
+            s.watch.check_now();
+        }
+    })
 }
